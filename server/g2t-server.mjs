@@ -16,6 +16,7 @@ const CONFIG = path.join(DIR, 'config.json');
 const ACTIONS = path.join(DIR, 'actions.json');
 const HISTORY = path.join(DIR, 'history.jsonl');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ICON = path.join(HERE, '..', 'docs', 'logo.jpg');
 fs.mkdirSync(JOBS, { recursive: true });
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -300,14 +301,15 @@ const TOOLS = [
 
 // ---------- MCP (Streamable HTTP, JSON 응답) ----------
 const INSTRUCTIONS = "G2T runs tasks on the user's own machines in their Tailscale network (coding agent, shell). Each machine has a projects folder. Workflow: list_actions (machines + actions), then run_action (or run_command if nothing fits). Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
-async function rpc(msg) {
+async function rpc(msg, base = '') {
   const { id, method, params } = msg;
   if (id === undefined || id === null) return null;
   const ok = (result) => ({ jsonrpc: '2.0', id, result });
   switch (method) {
     case 'initialize':
       return ok({ protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'G2T', version: '1.0.0' }, instructions: INSTRUCTIONS });
+        serverInfo: { name: 'G2T', title: 'G2T', version: '1.0.0', websiteUrl: 'https://github.com/parkjangwon/g2t',
+          ...(base ? { icons: [{ src: `${base}/icon.jpg`, mimeType: 'image/jpeg', sizes: ['512x512'] }] } : {}) }, instructions: INSTRUCTIONS });
     case 'ping': return ok({});
     case 'tools/list': return ok({ tools: TOOLS.map(({ run, ...t }) => t) });
     case 'tools/call': {
@@ -336,14 +338,20 @@ const authorized = (url) => {
 
 http.createServer((req, res) => {
   if (req.url === '/healthz') { res.writeHead(200); return res.end('ok'); }
+  if (req.method === 'GET' && (req.url === '/icon.jpg' || req.url === '/favicon.ico')) {
+    log(`icon GET ${req.url} ua=${req.headers['user-agent'] || '-'}`);
+    try { const img = fs.readFileSync(ICON); res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'public, max-age=86400' }); return res.end(img); }
+    catch { res.writeHead(404); return res.end(); }
+  }
   if (!authorized(req.url)) { res.writeHead(404); return res.end(); }
   if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
   let body = '';
   req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
   req.on('end', async () => {
+    const base = cfg.publicUrl || `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
     let msg;
     try { msg = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
-    const out = Array.isArray(msg) ? (await Promise.all(msg.map(rpc))).filter(Boolean) : await rpc(msg);
+    const out = Array.isArray(msg) ? (await Promise.all(msg.map((m) => rpc(m, base)))).filter(Boolean) : await rpc(msg, base);
     if (!out || (Array.isArray(out) && !out.length)) { res.writeHead(202); return res.end(); }
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify(out));
