@@ -3,7 +3,7 @@
   "actions": [
     {
       "name": "claude_code",
-      "description": "Ask the Claude Code agent on the user's machine to do a coding task in a project folder, non-interactively (it can read and edit files). Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Projects live under ~/dev/project/<name>.",
+      "description": "Ask the Claude Code agent on the user's machine to do a coding task in a project folder, non-interactively (it can read and edit files). Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Projects live in the machine's projects folder (projectsRoot).",
       "params": [
         {
           "name": "prompt",
@@ -12,20 +12,20 @@
         },
         {
           "name": "project",
-          "description": "Project folder name under ~/dev/project, e.g. my-app.",
+          "description": "Project folder name inside the machine's projects folder, e.g. my-app.",
           "required": true
         }
       ],
       "command": "claude -p {prompt} --permission-mode acceptEdits",
-      "workdir": "~/dev/project/{project}",
+      "workdir": "{root}/{project}",
       "timeout": 1800,
       "summary": "tail -n 40"
     },
     {
       "name": "list_projects",
-      "description": "List project folders under ~/dev/project on the user's Mac with their last git commit.",
+      "description": "List project folders in the machine's projects folder with their last git commit.",
       "params": [],
-      "command": "for d in ~/dev/project/*/; do n=$(basename \"$d\"); c=$(git -C \"$d\" log -1 --format='%cr: %s' 2>/dev/null || echo '-'); echo \"$n | $c\"; done",
+      "command": "for d in {root}/*/; do n=$(basename \"$d\"); c=$(git -C \"$d\" log -1 --format='%cr: %s' 2>/dev/null || echo '-'); echo \"$n | $c\"; done",
       "timeout": 60
     },
     {
@@ -34,12 +34,12 @@
       "params": [
         {
           "name": "project",
-          "description": "Project folder name under ~/dev/project.",
+          "description": "Project folder name inside the machine's projects folder.",
           "required": true
         }
       ],
       "command": "git status -sb && echo && git log --oneline -5",
-      "workdir": "~/dev/project/{project}",
+      "workdir": "{root}/{project}",
       "timeout": 60
     },
     {

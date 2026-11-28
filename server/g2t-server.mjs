@@ -41,6 +41,12 @@ function loadConfig() {
     maxOutputChars: 4000,
     shell: '/bin/zsh',
     blocklist: DEFAULT_BLOCKLIST,
+    // 작업을 실행할 머신. local은 이 서버가 도는 머신, 나머지는 ssh 대상(Tailscale 호스트).
+    // projectsRoot: 프로젝트 폴더들이 모여 있는 기본 작업 폴더. 액션에서 {root} 로 쓴다.
+    // 원격 머신 접속 명령. 예: 'tailscale ssh' 로 바꾸면 Tailscale SSH 사용.
+    sshCommand: 'ssh -o BatchMode=yes -o ConnectTimeout=15',
+    defaultMachine: 'local',
+    machines: { local: { description: 'The machine running the G2T server', projectsRoot: '~/dev/project' } },
     ...c,
   };
   if (!c.token || Object.keys(c).length !== Object.keys(merged).length) {
@@ -59,8 +65,17 @@ function loadActions() {
 // ---------- 셸 ----------
 const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 const PLACEHOLDER = /(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+// {root} 는 경로 확장(~, glob)이 되도록 이스케이프하지 않는다.
 const render = (tpl, values, known, q) =>
-  tpl.replace(PLACEHOLDER, (m, n) => (known.has(n) ? (q ? quote(values[n] ?? '') : (values[n] ?? '')) : m));
+  tpl.replace(PLACEHOLDER, (m, n) => (known.has(n) ? (q && n !== 'root' ? quote(values[n] ?? '') : (values[n] ?? '')) : m));
+const remoteDir = (p) => (p === '~' ? '"$HOME"' : p.startsWith('~/') ? `"$HOME"/${quote(p.slice(2))}` : quote(p));
+function machineOf(name) {
+  const key = String(name || cfg.defaultMachine || 'local').trim();
+  const entry = Object.entries(cfg.machines || {}).find(([k]) => k.toLowerCase() === key.toLowerCase());
+  if (!entry) throw new ToolError(`unknown machine '${key}'. Known machines: ${Object.keys(cfg.machines || {}).join(', ')}`);
+  const [id, m] = entry;
+  return { id, ssh: m.ssh || null, projectsRoot: m.projectsRoot || '~', description: m.description || '' };
+}
 const expandHome = (p) => (p === '~' ? HOME : p.startsWith('~/') ? path.join(HOME, p.slice(2)) : p);
 const blockedBy = (cmd) =>
   cfg.blocklist.find((p) => { try { return new RegExp(p, 'i').test(cmd); } catch { return cmd.includes(p); } }) || null;
@@ -80,11 +95,13 @@ const save = (j) => fs.writeFileSync(path.join(JOBS, `${j.id}.json`), JSON.strin
 const logFile = (id) => path.join(JOBS, `${id}.log`);
 const latest = () => [...jobs.values()].sort((a, b) => Number(b.id) - Number(a.id))[0];
 
-function startJob({ command, workdir, timeoutSec, actionName, request, summary }) {
+function startJob({ command, workdir, timeoutSec, actionName, request, summary, machine }) {
   const id = String(++seq);
-  const cwd = expandHome(workdir || '~');
+  const remote = machine?.ssh;
+  const cwd = remote ? HOME : expandHome(workdir || '~');
   const job = {
-    id, actionName: actionName || null, request, command, workdir: cwd, timeoutSec,
+    id, machine: machine?.id || 'local', actionName: actionName || null, request, command,
+    workdir: remote ? (workdir || '~') : cwd, timeoutSec,
     summaryCommand: summary || null, status: 'RUNNING', createdAt: Date.now(), startedAt: Date.now(),
     finishedAt: null, exitCode: null, error: null, outputLines: 0, summaryOutput: null,
   };
@@ -93,13 +110,17 @@ function startJob({ command, workdir, timeoutSec, actionName, request, summary }
     Object.assign(job, { status: 'BLOCKED', error: `blocked by rule: ${blocked}`, finishedAt: Date.now() });
     jobs.set(id, job); save(job); history(job); return job;
   }
-  if (!fs.existsSync(cwd)) {
+  if (!remote && !fs.existsSync(cwd)) {
     Object.assign(job, { status: 'FAILED', error: `working directory not found: ${cwd}`, finishedAt: Date.now() });
     jobs.set(id, job); save(job); history(job); return job;
   }
   jobs.set(id, job); save(job);
   const out = fs.openSync(logFile(id), 'w');
-  const child = spawn(cfg.shell, ['-lc', command], { cwd, stdio: ['ignore', out, out], detached: true, env: { ...process.env, G2T_JOB_ID: id } });
+  // 원격 머신: 원격 로그인 셸에서 cd 후 실행하도록 ssh로 감싼다.
+  const script = remote
+    ? `${cfg.sshCommand} ${quote(remote)} ${quote(`exec "$SHELL" -lc ${quote(`${workdir ? `cd -- ${remoteDir(workdir)} && ` : ''}${command}`)}`)}`
+    : command;
+  const child = spawn(cfg.shell, ['-lc', script], { cwd, stdio: ['ignore', out, out], detached: true, env: { ...process.env, G2T_JOB_ID: id } });
   procs.set(id, child);
   const timer = setTimeout(() => { job.timedOut = true; killTree(child); }, timeoutSec * 1000);
   child.on('error', (e) => { job.error = String(e); });
@@ -114,12 +135,12 @@ function startJob({ command, workdir, timeoutSec, actionName, request, summary }
     if (job.summaryCommand && job.status !== 'CANCELLED' && text) runSummary(job, text);
     log('job', id, job.status, job.exitCode);
   });
-  log('job', id, 'start', command.slice(0, 200));
+  log('job', id, 'start', job.machine, command.slice(0, 200));
   return job;
 }
 function killTree(child) { try { process.kill(-child.pid, 'SIGTERM'); setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 5000); } catch {} }
 function runSummary(job, text) {
-  const c = spawn(cfg.shell, ['-lc', job.summaryCommand], { cwd: job.workdir, stdio: ['pipe', 'pipe', 'pipe'] });
+  const c = spawn(cfg.shell, ['-lc', job.summaryCommand], { cwd: job.machine === 'local' ? job.workdir : HOME, stdio: ['pipe', 'pipe', 'pipe'] });
   let s = '';
   c.stdout.on('data', (d) => { s += d; }); c.stderr.on('data', (d) => { s += d; });
   const t = setTimeout(() => c.kill('SIGKILL'), 60_000);
@@ -136,7 +157,7 @@ const phase = (s) => ({ RUNNING: 'RUNNING', SUCCEEDED: 'DONE' }[s] || 'FAILED');
 const ticket = (j) => ({
   jobId: j.id, status: j.status,
   message: j.status === 'RUNNING'
-    ? `Job ${j.id} started on the user's Mac. Tell the user the job number in one short sentence; they can ask for the result later (get_job_result).`
+    ? `Job ${j.id} started on machine '${j.machine}'. Tell the user the job number in one short sentence; they can ask for the result later (get_job_result).`
     : `Job ${j.id} did not start: ${j.error}`,
 });
 function resultOf(j) {
@@ -146,7 +167,7 @@ function resultOf(j) {
   const output = source.slice(-cfg.maxOutputChars);
   const done = j.status !== 'RUNNING';
   return {
-    jobId: j.id, phase: phase(j.status), status: j.status, action: j.actionName || '',
+    jobId: j.id, phase: phase(j.status), status: j.status, machine: j.machine || 'local', action: j.actionName || '',
     command: j.command.slice(0, 500), exitCode: j.exitCode ?? -1,
     durationSeconds: done ? Math.round((j.finishedAt - j.startedAt) / 1000) : Math.round((Date.now() - j.startedAt) / 1000),
     output, totalOutputLines: lines.length,
@@ -170,29 +191,34 @@ class ToolError extends Error {}
 const TOOLS = [
   {
     name: 'list_actions',
-    description: "List predefined actions G2T can run on the user's Mac (e.g. ask the Claude Code agent to do a coding task in a project, run a command on another Tailscale machine, call an HTTP API). Call this first to choose an action and learn its parameters.",
+    description: "List the machines (Tailscale hosts with their project folders) and the predefined actions G2T can run on them (e.g. ask the Claude Code agent to do a coding task in a project, list projects, git status, call an HTTP API). Call this first to choose a machine, an action and its parameters.",
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, title: 'List actions' },
-    run: () => ({ actions: loadActions().map((a) => ({
+    run: () => ({
+      defaultMachine: cfg.defaultMachine,
+      machines: Object.keys(cfg.machines || {}).map((k) => { const m = machineOf(k); return { name: m.id, description: m.description, projectsRoot: m.projectsRoot }; }),
+      actions: loadActions().map((a) => ({
       name: a.name, description: a.description, timeoutSeconds: a.timeout || cfg.defaultTimeoutSec,
       parameters: (a.params || []).map((p) => ({ name: p.name, description: p.description || '', required: p.required !== false && p.default == null, default: p.default ?? null })),
     })) }),
   },
   {
     name: 'run_action',
-    description: "Run a predefined action in the background on the user's Mac and return a job ID immediately (does not wait). Prefer this over run_command when an action fits. Afterwards tell the user the job number; get the result later with get_job_result.",
+    description: "Run a predefined action in the background on one of the user's machines and return a job ID immediately (does not wait). Prefer this over run_command when an action fits. Afterwards tell the user the job number; get the result later with get_job_result.",
     inputSchema: { type: 'object', required: ['name'], properties: {
       name: { type: 'string', description: 'Action name from list_actions.' },
+      machine: { type: 'string', description: 'Machine name from list_actions. Omit for the default machine.' },
       arguments: { type: 'object', description: 'Parameter values keyed by parameter name. Plain text; G2T shell-escapes them.', additionalProperties: { type: 'string' } },
     } },
-    run: ({ name, arguments: args = {} }) => {
+    run: ({ name, machine: machineName, arguments: args = {} }) => {
+      const machine = machineOf(machineName);
       const a = loadActions().find((x) => x.name.toLowerCase() === String(name).toLowerCase());
       if (!a) throw new ToolError(`action '${name}' not found; call list_actions`);
       const params = a.params || [];
-      const known = new Set(params.map((p) => p.name));
-      const unknown = Object.keys(args).filter((k) => !known.has(k));
+      const known = new Set([...params.map((p) => p.name), 'root']);
+      const unknown = Object.keys(args).filter((k) => !known.has(k) || k === 'root');
       if (unknown.length) throw new ToolError(`unknown parameters: ${unknown.join(', ')}`);
-      const values = {};
+      const values = { root: machine.projectsRoot };
       for (const p of params) {
         const v = args[p.name] != null && String(args[p.name]) !== '' ? String(args[p.name]) : p.default;
         if (v == null && p.required !== false) throw new ToolError(`missing required parameter '${p.name}'`);
@@ -204,21 +230,24 @@ const TOOLS = [
         timeoutSec: a.timeout || cfg.defaultTimeoutSec,
         actionName: a.name, request: JSON.stringify({ action: a.name, ...values }),
         summary: a.summary ? render(a.summary, values, known, true) : null,
+        machine,
       }));
     },
   },
   {
     name: 'run_command',
-    description: "Run a shell command (zsh) in the background on the user's Mac and return a job ID immediately. Use only when no action fits. Generate one non-interactive command (no prompts, no pagers). Dangerous commands are blocked.",
+    description: "Run a shell command in the background on one of the user's machines and return a job ID immediately. Use only when no action fits. Generate one non-interactive command (no prompts, no pagers). Dangerous commands are blocked.",
     inputSchema: { type: 'object', required: ['command'], properties: {
       command: { type: 'string', description: 'Shell command line, e.g. "git -C ~/dev/project/my-app status".' },
-      workingDirectory: { type: 'string', description: 'Optional directory, e.g. "~/dev/project/app". Default is home.' },
+      workingDirectory: { type: 'string', description: 'Optional directory. Default is the machine\'s projects folder (projectsRoot from list_actions).' },
+      machine: { type: 'string', description: 'Machine name from list_actions. Omit for the default machine.' },
       timeoutSeconds: { type: 'integer', description: 'Optional time limit in seconds.' },
     } },
-    run: ({ command, workingDirectory, timeoutSeconds }) => {
+    run: ({ command, workingDirectory, timeoutSeconds, machine: machineName }) => {
+      const machine = machineOf(machineName);
       if (!command || !String(command).trim()) throw new ToolError('command is empty');
       const t = Number(timeoutSeconds) > 0 ? Math.min(Number(timeoutSeconds), 86400) : cfg.defaultTimeoutSec;
-      return ticket(startJob({ command: String(command), workdir: workingDirectory, timeoutSec: t, request: String(command) }));
+      return ticket(startJob({ command: String(command), workdir: workingDirectory || machine.projectsRoot, timeoutSec: t, request: String(command), machine }));
     },
   },
   {
@@ -235,7 +264,7 @@ const TOOLS = [
     annotations: { readOnlyHint: true, title: 'List jobs' },
     run: ({ limit }) => ({ jobs: [...jobs.values()].sort((a, b) => Number(b.id) - Number(a.id))
       .slice(0, Math.min(Number(limit) > 0 ? Number(limit) : 10, 50))
-      .map((j) => ({ jobId: j.id, phase: phase(j.status), status: j.status, title: j.actionName || j.command.split('\n')[0].slice(0, 80),
+      .map((j) => ({ jobId: j.id, phase: phase(j.status), status: j.status, title: j.actionName || j.command.split('\n')[0].slice(0, 80), machine: j.machine || 'local',
         createdAt: new Date(j.createdAt).toISOString(), exitCode: j.exitCode ?? -1 })) }),
   },
   {
@@ -270,7 +299,7 @@ const TOOLS = [
 ];
 
 // ---------- MCP (Streamable HTTP, JSON 응답) ----------
-const INSTRUCTIONS = "G2T runs tasks on the user's own Mac (coding agent, shell, SSH to Tailscale machines). Workflow: list_actions, then run_action (or run_command if nothing fits). Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
+const INSTRUCTIONS = "G2T runs tasks on the user's own machines in their Tailscale network (coding agent, shell). Each machine has a projects folder. Workflow: list_actions (machines + actions), then run_action (or run_command if nothing fits). Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
 async function rpc(msg) {
   const { id, method, params } = msg;
   if (id === undefined || id === null) return null;

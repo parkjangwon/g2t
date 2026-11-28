@@ -9,10 +9,9 @@
 ```
 Gemini 앱 / Gemini Live
    └▶ Google ─▶ https://<머신>.<tailnet>.ts.net:10000/mcp/<토큰>   (Tailscale Funnel)
-                  └▶ 내 Mac: server/g2t-server.mjs  (MCP, Streamable HTTP)
-                       ├▶ claude -p   (코딩 에이전트)
-                       ├▶ zsh 명령
-                       └▶ ssh ─▶ 다른 Tailscale 머신
+                  └▶ 허브 머신: server/g2t-server.mjs  (MCP, Streamable HTTP)
+                       ├▶ local: claude -p · 셸 명령       (프로젝트 폴더 기준)
+                       └▶ ssh ─▶ 등록한 다른 Tailscale 머신에서 같은 방식으로 실행
 ```
 
 ## 작동 방식
@@ -52,10 +51,31 @@ Gemini 앱 / Gemini Live
    `https://<머신>.<tailnet>.ts.net:10000/mcp/<config.json의 token>`
 5. 폰 Gemini 앱에서 이렇게 말합니다. "지투티로 프로젝트 목록 알려줘"
 
+## 머신과 프로젝트 폴더
+`~/.g2t/config.json`의 `machines`에 실행 대상을 등록합니다. 머신마다 프로젝트 폴더들이 모여 있는 **기본 작업 폴더(`projectsRoot`)** 를 지정하면, 액션의 `{root}`와 `run_command`의 기본 위치가 그 폴더가 됩니다.
+
+```json
+{
+  "defaultMachine": "local",
+  "sshCommand": "ssh -o BatchMode=yes -o ConnectTimeout=15",
+  "machines": {
+    "local":  { "description": "허브 Mac",       "projectsRoot": "~/dev/project" },
+    "server": { "description": "리눅스 서버",    "projectsRoot": "~/work", "ssh": "me@my-server" },
+    "laptop": { "description": "회사 노트북",    "projectsRoot": "~/src",  "ssh": "my-laptop" }
+  }
+}
+```
+- Gemini는 `list_actions`로 머신 목록을 보고, "서버에서 ○○ 프로젝트 빌드해줘"처럼 말하면 `machine`을 골라 실행합니다. 생략하면 `defaultMachine`입니다.
+- 원격 머신은 허브에서 **비밀번호 없이 SSH 접속**이 되어야 합니다(키 등록, known_hosts). `sshCommand`를 `tailscale ssh`로 바꾸면 Tailscale SSH를 씁니다.
+- 원격 명령은 그 머신의 로그인 셸에서 프로젝트 폴더로 `cd`한 뒤 실행되므로, 원격에 설치된 `claude` 같은 도구도 그대로 쓸 수 있습니다.
+- 머신 한 대만 두고 그 안의 도구(예: 여러 머신을 다루는 CLI)로 나머지를 다루는 식으로 써도 됩니다.
+
+설정을 바꾼 뒤에는 서버를 재시작합니다.
+
 ## 액션
 `~/.g2t/actions.json`을 고치면 바로 반영됩니다. Gemini가 매번 `list_actions`로 읽기 때문에 커넥터를 다시 등록할 필요가 없습니다. 형식은 [server/actions.default.json](server/actions.default.json)을 참고하세요.
 - `{param}` 자리에는 셸 이스케이프된 값이 들어갑니다. `${VAR}` 같은 셸 변수는 그대로 둡니다.
-- `workdir`은 `~`를 확장합니다.
+- `{root}`는 실행 머신의 `projectsRoot`로 바뀝니다(이스케이프하지 않음). `workdir`은 `~`를 확장합니다.
 - `summary`는 메인 출력을 표준입력으로 받는 요약 명령입니다(예: `tail -n 40`).
 
 ## 보안 주의
@@ -69,9 +89,6 @@ launchctl kickstart -k gui/$(id -u)/org.example.g2t   # 서버 재시작
 tail -f ~/.g2t/server.log                             # 호출 로그
 tailscale funnel status                               # 공개 주소 확인
 ```
-
-## 이전 구상
-처음엔 안드로이드 앱(Gemini to Termux, AppFunctions)으로 만들었지만, Connected Apps 프리뷰 승인 없이는 Gemini와 연결되지 않아 폐기했습니다. 당시 설계는 [docs/HANDOVER.md](docs/HANDOVER.md)에 남겨 두었습니다.
 
 ## License
 [MIT](LICENSE)
