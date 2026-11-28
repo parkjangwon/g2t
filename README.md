@@ -18,7 +18,7 @@ Gemini 앱 / Gemini Live
 - Gemini의 **맞춤 커넥터(custom MCP app)** 로 등록합니다. Connected Apps 프리뷰 신청은 필요 없습니다.
 - 실행 요청은 **작업 번호를 바로 돌려줍니다**. 나중에 "결과 알려줘"라고 하면 마지막 출력의 몇 줄을 돌려주고, Gemini가 2~3문장으로 요약해 말해 줍니다.
 - 실행 승인은 Gemini의 도구 허용 질문으로 합니다. 위험 명령(`rm -rf /`, `mkfs`, `diskutil erase` 등)은 서버의 차단 목록이 거부합니다.
-- 외부 의존성 없는 Node 단일 파일입니다. 설정과 작업 기록은 `~/.g2t/`에 저장됩니다.
+- 외부 의존성 없는 Node 단일 파일입니다. 설치는 스크립트 한 줄로 끝납니다. 설정과 작업 기록은 `~/.g2t/`에 저장됩니다.
 
 ### 도구
 | 도구 | 역할 |
@@ -31,25 +31,33 @@ Gemini 앱 / Gemini Live
 | `read_job_log` | 전체 로그 일부 |
 | `cancel_job` | 실행 중인 작업 중단 |
 
-## 설치 (macOS)
-요구 사항: Node 18+, Tailscale(관리자 권한으로 Funnel 사용 가능), 선택: [Claude Code](https://docs.claude.com/claude-code)
+## 설치
+요구 사항: macOS 또는 Linux(systemd), Node 18+, Tailscale(로그인, Funnel 허용 권한). 선택: [Claude Code](https://docs.claude.com/claude-code)
 
-1. 서버를 한 번 실행합니다. `~/.g2t/config.json`(비밀 토큰 포함)과 `~/.g2t/actions.json`이 만들어집니다.
-   ```bash
-   node server/g2t-server.mjs
-   ```
-2. 상시 실행을 등록합니다. [server/org.example.g2t.plist](server/org.example.g2t.plist)에서 경로를 내 환경에 맞게 고친 뒤 실행합니다.
-   ```bash
-   cp server/org.example.g2t.plist ~/Library/LaunchAgents/
-   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.example.g2t.plist
-   ```
-3. Funnel로 공개 HTTPS 주소를 엽니다. 처음이면 출력되는 링크에서 tailnet의 Funnel을 허용해야 합니다.
-   ```bash
-   tailscale funnel --bg --https=10000 http://127.0.0.1:18780
-   ```
-4. Gemini 웹(gemini.google.com)에서 설정 → 커넥터 → 맞춤 **+** 를 누르고 아래 주소를 입력한 뒤 연결합니다.
-   `https://<머신>.<tailnet>.ts.net:10000/mcp/<config.json의 token>`
-5. 폰 Gemini 앱에서 이렇게 말합니다. "지투티로 프로젝트 목록 알려줘"
+터미널에 한 줄을 붙여 넣습니다.
+```bash
+curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | bash
+```
+스크립트가 하는 일:
+1. 코드를 `~/.g2t/app`에 받습니다.
+2. 기본 작업 폴더(`projectsRoot`)를 물어보고 `~/.g2t/config.json`을 만듭니다. 비밀 토큰도 이때 생성됩니다.
+3. 상시 실행 서비스를 등록합니다. macOS는 launchd, Linux는 `systemd --user`를 씁니다.
+4. Tailscale Funnel로 공개 HTTPS 주소를 엽니다(`:10000`).
+5. Gemini 커넥터 주소를 출력합니다.
+
+그다음 Gemini 웹(gemini.google.com)에서 설정 → 커넥터 → 맞춤 **+** 를 누르고, 출력된 주소를 넣어 연결합니다. 폰 Gemini 앱에서 이렇게 말해 보세요. "지투티로 프로젝트 목록 알려줘"
+
+- 같은 명령을 다시 실행하면 코드만 업데이트됩니다. 설정과 토큰은 그대로입니다.
+- Funnel을 처음 쓰면 출력되는 링크에서 tailnet의 Funnel을 허용한 뒤 다시 실행합니다.
+- 옵션은 환경 변수로 줍니다. 예: `curl -fsSL …/install.sh | G2T_PROJECTS_ROOT=~/work G2T_FUNNEL_PORT=8443 bash`
+
+| 변수 | 기본값 | 설명 |
+|---|---|---|
+| `G2T_PROJECTS_ROOT` | 물어봄(`~/dev/project`) | 기본 작업 폴더 |
+| `G2T_FUNNEL_PORT` | `10000` | Funnel 공개 포트(443·8443·10000) |
+| `G2T_NO_FUNNEL` | | `1`이면 Funnel을 설정하지 않음 |
+| `G2T_PORT` | `18780` | 로컬 포트(첫 설치 때만) |
+| `G2T_HOME` / `G2T_APP_DIR` | `~/.g2t` / `~/.g2t/app` | 설정 위치 / 코드 위치 |
 
 ## 머신과 프로젝트 폴더
 `~/.g2t/config.json`의 `machines`에 실행 대상을 등록합니다. 머신마다 프로젝트 폴더들이 모여 있는 **기본 작업 폴더(`projectsRoot`)** 를 지정하면, 액션의 `{root}`와 `run_command`의 기본 위치가 그 폴더가 됩니다.
@@ -85,9 +93,10 @@ Gemini 앱 / Gemini Live
 
 ## 운영
 ```bash
-launchctl kickstart -k gui/$(id -u)/org.example.g2t   # 서버 재시작
-tail -f ~/.g2t/server.log                             # 호출 로그
-tailscale funnel status                               # 공개 주소 확인
+launchctl kickstart -k gui/$(id -u)/io.github.g2t   # 서버 재시작 (macOS)
+systemctl --user restart io.github.g2t.service      # 서버 재시작 (Linux)
+tail -f ~/.g2t/server.log                           # 호출 로그
+tailscale funnel status                             # 공개 주소 확인
 ```
 
 ## License
