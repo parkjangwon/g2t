@@ -2,7 +2,7 @@
 
 # G2T (Gemini to Tailscale)
 
-폰의 Gemini 앱에 말로 요청하면, Tailscale 망 안의 내 머신에서 코딩 에이전트(Claude Code, Codex, Gemini CLI 등)와 셸 명령이 실행되는 개인용 브리지입니다. 일반 음성 입력과 Gemini Live 모두에서 동작합니다.
+폰의 Gemini 앱에 말로 요청하면, Tailscale 망 안의 내 머신에서 코딩 에이전트(Claude Code, Codex, Gemini CLI, Copilot 등)와 셸 명령이 실행되는 개인용 브리지입니다. 일반 음성 입력과 Gemini Live 모두에서 동작합니다.
 
 > 비공식 개인 프로젝트입니다. 언급된 제품명은 각 회사의 상표이며, 이 프로젝트는 이들과 관련이 없습니다.
 
@@ -33,7 +33,7 @@ Gemini 앱 / Gemini Live
 | `cancel_job` | 실행 중인 작업 중단 |
 
 ## 설치
-요구 사항: macOS 또는 Linux(systemd), Node 18+, Tailscale(로그인, Funnel 허용 권한). 선택: 코딩 에이전트 CLI 하나 이상(Claude Code, Codex, Gemini CLI, opencode, Cursor Agent)
+요구 사항: macOS 또는 Linux(systemd), Node 18+, Tailscale(로그인, Funnel 허용 권한). 선택: 코딩 에이전트 CLI 하나 이상(Claude Code, Codex, Gemini CLI, opencode, Cursor Agent, pi, Grok, Antigravity, Hermes, OpenClaw, Copilot)
 
 터미널에 한 줄을 붙여 넣습니다.
 ```bash
@@ -92,11 +92,18 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
     "codex":    { "description": "OpenAI Codex CLI", "command": "codex exec --sandbox workspace-write --skip-git-repo-check {prompt}" },
     "gemini":   { "description": "Gemini CLI",       "command": "gemini --approval-mode auto_edit -p {prompt}" },
     "opencode": { "description": "opencode",         "command": "opencode run {prompt}" },
-    "cursor":   { "description": "Cursor Agent CLI", "command": "cursor-agent -p {prompt} --output-format text" }
+    "cursor-agent": { "description": "Cursor Agent CLI", "command": "cursor-agent -p {prompt} --trust --output-format text" },
+    "pi":       { "description": "pi coding agent",  "command": "pi -p {prompt}" },
+    "grok":     { "description": "Grok CLI",         "command": "grok --always-approve -p {prompt}" },
+    "agy":      { "description": "Antigravity CLI",  "command": "agy --mode accept-edits -p {prompt}" },
+    "hermes":   { "description": "Hermes Agent",     "command": "hermes -z {prompt}" },
+    "openclaw": { "description": "OpenClaw agent",   "command": "openclaw agent --agent main --message {prompt}" },
+    "copilot":  { "description": "GitHub Copilot CLI", "command": "copilot -p {prompt} -s --allow-tool='write'" }
   }
 }
 ```
 - "코덱스로 my-app 테스트 고쳐줘"처럼 말하면 Gemini가 `agent`를 고르고, 생략하면 머신의 `defaultAgent`(없으면 전역 `defaultAgent`)를 씁니다.
+- `pi`, `grok`은 기본으로 도구 실행을 확인 없이 허용합니다. `openclaw`은 프로젝트 폴더가 아니라 자체 workspace에서 동작합니다.
 - 머신마다 설치된 에이전트가 다르면 `machines.<이름>.defaultAgent`로 바꿉니다.
 - 새 에이전트(예: aider)는 항목 하나만 추가하면 됩니다. `{"command": "aider --yes-always --message {prompt}"}`
 - 에이전트별 `timeout`(초)을 줄 수 있습니다. 기본은 `agentTimeoutSec`(1800)입니다.

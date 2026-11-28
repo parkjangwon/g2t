@@ -5,7 +5,7 @@
 #
 # 환경 변수(선택):
 #   G2T_PROJECTS_ROOT  프로젝트 폴더들이 모인 기본 작업 폴더 (기본: 물어봄, 엔터 시 ~/dev/project)
-#   G2T_AGENT          기본 코딩 에이전트 claude|codex|gemini|opencode|cursor (기본: 설치된 것 중 첫 번째)
+#   G2T_AGENT          기본 코딩 에이전트 claude|codex|gemini|opencode|cursor-agent|pi|grok|agy|hermes|openclaw|copilot (기본: 설치된 것 중 첫 번째)
 #   G2T_PORT           로컬 포트 (기본 18780, 첫 설치 때만 적용)
 #   G2T_FUNNEL_PORT    Funnel 공개 포트 443|8443|10000 (기본 10000)
 #   G2T_NO_FUNNEL=1    Funnel 설정 건너뛰기
@@ -49,10 +49,10 @@ else
 fi
 # 설치된 코딩 에이전트 CLI 감지 (이름:실행파일)
 AGENT="${G2T_AGENT:-}"; FOUND=""
-for pair in claude:claude codex:codex gemini:gemini opencode:opencode cursor:cursor-agent; do
+for pair in claude:claude codex:codex gemini:gemini opencode:opencode cursor-agent:cursor-agent pi:pi grok:grok agy:agy hermes:hermes openclaw:openclaw copilot:copilot; do
   if command -v "${pair#*:}" >/dev/null 2>&1; then FOUND="$FOUND ${pair%%:*}"; [ -n "$AGENT" ] || AGENT="${pair%%:*}"; fi
 done
-if [ -n "$FOUND" ]; then ok "코딩 에이전트:$FOUND (기본: $AGENT)"; else warn "코딩 에이전트 CLI(claude, codex, gemini, opencode, cursor-agent)를 찾지 못했습니다. 셸 명령·액션만 쓸 수 있습니다."; fi
+if [ -n "$FOUND" ]; then ok "코딩 에이전트:$FOUND (기본: $AGENT)"; else warn "코딩 에이전트 CLI(claude, codex, gemini, cursor-agent, copilot 등)를 찾지 못했습니다. 셸 명령·액션만 쓸 수 있습니다."; fi
 AGENT="${AGENT:-claude}"
 
 # ---------- 코드 받기 ----------
