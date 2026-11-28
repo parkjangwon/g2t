@@ -2,26 +2,6 @@
   "version": 1,
   "actions": [
     {
-      "name": "claude_code",
-      "description": "Ask the Claude Code agent on the user's machine to do a coding task in a project folder, non-interactively (it can read and edit files). Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Projects live in the machine's projects folder (projectsRoot).",
-      "params": [
-        {
-          "name": "prompt",
-          "description": "Task instruction for Claude Code in natural language.",
-          "required": true
-        },
-        {
-          "name": "project",
-          "description": "Project folder name inside the machine's projects folder, e.g. my-app.",
-          "required": true
-        }
-      ],
-      "command": "claude -p {prompt} --permission-mode acceptEdits",
-      "workdir": "{root}/{project}",
-      "timeout": 1800,
-      "summary": "tail -n 40"
-    },
-    {
       "name": "list_projects",
       "description": "List project folders in the machine's projects folder with their last git commit.",
       "params": [],

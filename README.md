@@ -2,28 +2,29 @@
 
 # G2T (Gemini to Tailscale)
 
-폰의 Gemini 앱에 말로 요청하면, Tailscale 망 안의 내 머신에서 코딩 에이전트(Claude Code)와 셸 명령이 실행되는 개인용 브리지입니다. 일반 음성 입력과 Gemini Live 모두에서 동작합니다.
+폰의 Gemini 앱에 말로 요청하면, Tailscale 망 안의 내 머신에서 코딩 에이전트(Claude Code, Codex, Gemini CLI 등)와 셸 명령이 실행되는 개인용 브리지입니다. 일반 음성 입력과 Gemini Live 모두에서 동작합니다.
 
-> 비공식 개인 프로젝트입니다. Gemini는 Google, Tailscale은 Tailscale Inc., Claude는 Anthropic의 상표이며, 이 프로젝트는 이들과 관련이 없습니다.
+> 비공식 개인 프로젝트입니다. 언급된 제품명은 각 회사의 상표이며, 이 프로젝트는 이들과 관련이 없습니다.
 
 ```
 Gemini 앱 / Gemini Live
    └▶ Google ─▶ https://<머신>.<tailnet>.ts.net:10000/mcp/<토큰>   (Tailscale Funnel)
                   └▶ 허브 머신: server/g2t-server.mjs  (MCP, Streamable HTTP)
-                       ├▶ local: claude -p · 셸 명령       (프로젝트 폴더 기준)
+                       ├▶ local: 코딩 에이전트 CLI · 셸 명령 (프로젝트 폴더 기준)
                        └▶ ssh ─▶ 등록한 다른 Tailscale 머신에서 같은 방식으로 실행
 ```
 
 ## 작동 방식
-- Gemini의 **맞춤 커넥터(custom MCP app)** 로 등록합니다. Connected Apps 프리뷰 신청은 필요 없습니다.
+- Gemini의 **맞춤 커넥터(custom MCP app)** 로 등록합니다.
 - 실행 요청은 **작업 번호를 바로 돌려줍니다**. 나중에 "결과 알려줘"라고 하면 마지막 출력의 몇 줄을 돌려주고, Gemini가 2~3문장으로 요약해 말해 줍니다.
 - 실행 승인은 Gemini의 도구 허용 질문으로 합니다. 위험 명령(`rm -rf /`, `mkfs`, `diskutil erase` 등)은 서버의 차단 목록이 거부합니다.
-- 외부 의존성 없는 Node 단일 파일입니다. 설치는 스크립트 한 줄로 끝납니다. 설정과 작업 기록은 `~/.g2t/`에 저장됩니다.
+- 외부 의존성 없는 Node 단일 파일입니다. 설정과 작업 기록은 `~/.g2t/`에 저장됩니다.
 
 ### 도구
 | 도구 | 역할 |
 |---|---|
-| `list_actions` | 등록된 액션(단축어) 목록과 파라미터 |
+| `list_actions` | 머신·에이전트·액션 목록 |
+| `run_agent` | 코딩 에이전트에게 프로젝트 작업 요청, 작업 번호 즉시 반환 |
 | `run_action` | 액션 실행, 작업 번호 즉시 반환 |
 | `run_command` | 셸 명령 실행, 작업 번호 즉시 반환 |
 | `get_job_result` | 상태·종료 코드·마지막 출력(생략 시 최근 작업) |
@@ -32,7 +33,7 @@ Gemini 앱 / Gemini Live
 | `cancel_job` | 실행 중인 작업 중단 |
 
 ## 설치
-요구 사항: macOS 또는 Linux(systemd), Node 18+, Tailscale(로그인, Funnel 허용 권한). 선택: [Claude Code](https://docs.claude.com/claude-code)
+요구 사항: macOS 또는 Linux(systemd), Node 18+, Tailscale(로그인, Funnel 허용 권한). 선택: 코딩 에이전트 CLI 하나 이상(Claude Code, Codex, Gemini CLI, opencode, Cursor Agent)
 
 터미널에 한 줄을 붙여 넣습니다.
 ```bash
@@ -40,7 +41,7 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
 ```
 스크립트가 하는 일:
 1. 코드를 `~/.g2t/app`에 받습니다.
-2. 기본 작업 폴더(`projectsRoot`)를 물어보고 `~/.g2t/config.json`을 만듭니다. 비밀 토큰도 이때 생성됩니다.
+2. 기본 작업 폴더(`projectsRoot`)를 물어보고, 설치된 코딩 에이전트를 찾아 기본값으로 정한 뒤 `~/.g2t/config.json`을 만듭니다. 비밀 토큰도 이때 생성됩니다.
 3. 상시 실행 서비스를 등록합니다. macOS는 launchd, Linux는 `systemd --user`를 씁니다.
 4. Tailscale Funnel로 공개 HTTPS 주소를 엽니다(`:10000`).
 5. Gemini 커넥터 주소를 출력합니다.
@@ -54,6 +55,7 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
 | 변수 | 기본값 | 설명 |
 |---|---|---|
 | `G2T_PROJECTS_ROOT` | 물어봄(`~/dev/project`) | 기본 작업 폴더 |
+| `G2T_AGENT` | 설치된 것 중 첫 번째 | 기본 코딩 에이전트 |
 | `G2T_FUNNEL_PORT` | `10000` | Funnel 공개 포트(443·8443·10000) |
 | `G2T_NO_FUNNEL` | | `1`이면 Funnel을 설정하지 않음 |
 | `G2T_PORT` | `18780` | 로컬 포트(첫 설치 때만) |
@@ -75,20 +77,39 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
 ```
 - Gemini는 `list_actions`로 머신 목록을 보고, "서버에서 ○○ 프로젝트 빌드해줘"처럼 말하면 `machine`을 골라 실행합니다. 생략하면 `defaultMachine`입니다.
 - 원격 머신은 허브에서 **비밀번호 없이 SSH 접속**이 되어야 합니다(키 등록, known_hosts). `sshCommand`를 `tailscale ssh`로 바꾸면 Tailscale SSH를 씁니다.
-- 원격 명령은 그 머신의 로그인 셸에서 프로젝트 폴더로 `cd`한 뒤 실행되므로, 원격에 설치된 `claude` 같은 도구도 그대로 쓸 수 있습니다.
-- 머신 한 대만 두고 그 안의 도구(예: 여러 머신을 다루는 CLI)로 나머지를 다루는 식으로 써도 됩니다.
+- 원격 명령은 그 머신의 로그인 셸에서 프로젝트 폴더로 `cd`한 뒤 실행되므로, 원격에 설치된 에이전트 CLI도 그대로 쓸 수 있습니다.
 
 설정을 바꾼 뒤에는 서버를 재시작합니다.
 
+## 코딩 에이전트
+특정 에이전트에 묶여 있지 않습니다. `config.json`의 `agents`에 **비대화형으로 실행되는 CLI 명령**을 등록하면 무엇이든 쓸 수 있습니다. `{prompt}`에는 셸 이스케이프된 요청이 들어가고, 명령은 프로젝트 폴더에서 실행됩니다.
+
+```json
+{
+  "defaultAgent": "claude",
+  "agents": {
+    "claude":   { "description": "Claude Code",      "command": "claude -p {prompt} --permission-mode acceptEdits" },
+    "codex":    { "description": "OpenAI Codex CLI", "command": "codex exec --sandbox workspace-write --skip-git-repo-check {prompt}" },
+    "gemini":   { "description": "Gemini CLI",       "command": "gemini --approval-mode auto_edit -p {prompt}" },
+    "opencode": { "description": "opencode",         "command": "opencode run {prompt}" },
+    "cursor":   { "description": "Cursor Agent CLI", "command": "cursor-agent -p {prompt} --output-format text" }
+  }
+}
+```
+- "코덱스로 my-app 테스트 고쳐줘"처럼 말하면 Gemini가 `agent`를 고르고, 생략하면 머신의 `defaultAgent`(없으면 전역 `defaultAgent`)를 씁니다.
+- 머신마다 설치된 에이전트가 다르면 `machines.<이름>.defaultAgent`로 바꿉니다.
+- 새 에이전트(예: aider)는 항목 하나만 추가하면 됩니다. `{"command": "aider --yes-always --message {prompt}"}`
+- 에이전트별 `timeout`(초)을 줄 수 있습니다. 기본은 `agentTimeoutSec`(1800)입니다.
+
 ## 액션
-`~/.g2t/actions.json`을 고치면 바로 반영됩니다. Gemini가 매번 `list_actions`로 읽기 때문에 커넥터를 다시 등록할 필요가 없습니다. 형식은 [server/actions.default.json](server/actions.default.json)을 참고하세요.
+`~/.g2t/actions.json`을 고치면 재시작 없이 바로 반영됩니다. 형식은 [server/actions.default.json](server/actions.default.json)을 참고하세요.
 - `{param}` 자리에는 셸 이스케이프된 값이 들어갑니다. `${VAR}` 같은 셸 변수는 그대로 둡니다.
 - `{root}`는 실행 머신의 `projectsRoot`로 바뀝니다(이스케이프하지 않음). `workdir`은 `~`를 확장합니다.
 - `summary`는 메인 출력을 표준입력으로 받는 요약 명령입니다(예: `tail -n 40`).
 
 ## 보안 주의
 - 공개 인터넷에 열린 주소로 **내 머신에서 명령이 실행되는 구조**입니다. URL의 토큰이 곧 비밀번호이므로 공유하지 마세요. 토큰을 바꾸려면 `config.json`의 `token`을 지우고 서버를 재시작한 뒤 커넥터를 다시 등록합니다.
-- 기본 `claude_code` 액션은 `--permission-mode acceptEdits`(파일 수정만 허용)입니다. `--dangerously-skip-permissions`로 바꾸면 Claude Code가 확인 없이 모든 명령을 실행합니다. 위험을 이해한 경우에만 쓰세요.
+- 기본 에이전트 명령은 파일 수정까지만 자동 허용하는 모드입니다. `--dangerously-skip-permissions`, `--yolo` 같은 옵션으로 바꾸면 에이전트가 확인 없이 모든 명령을 실행합니다. 위험을 이해한 경우에만 쓰세요.
 - 차단 목록은 보조 장치일 뿐 완전하지 않습니다.
 
 ## 운영

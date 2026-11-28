@@ -47,6 +47,17 @@ function loadConfig() {
     // 원격 머신 접속 명령. 예: 'tailscale ssh' 로 바꾸면 Tailscale SSH 사용.
     sshCommand: 'ssh -o BatchMode=yes -o ConnectTimeout=15',
     defaultMachine: 'local',
+    // 코딩 에이전트 CLI. {prompt} 는 셸 이스케이프된 요청. 비대화형(headless) 명령이어야 한다.
+    // 머신별로 defaultAgent 를 바꿀 수 있다(machines.<name>.defaultAgent).
+    defaultAgent: 'claude',
+    agentTimeoutSec: 1800,
+    agents: {
+      claude: { description: 'Claude Code', command: 'claude -p {prompt} --permission-mode acceptEdits' },
+      codex: { description: 'OpenAI Codex CLI', command: 'codex exec --sandbox workspace-write --skip-git-repo-check {prompt}' },
+      gemini: { description: 'Gemini CLI', command: 'gemini --approval-mode auto_edit -p {prompt}' },
+      opencode: { description: 'opencode', command: 'opencode run {prompt}' },
+      cursor: { description: 'Cursor Agent CLI', command: 'cursor-agent -p {prompt} --output-format text' },
+    },
     machines: { local: { description: 'The machine running the G2T server', projectsRoot: '~/dev/project' } },
     ...c,
   };
@@ -75,7 +86,14 @@ function machineOf(name) {
   const entry = Object.entries(cfg.machines || {}).find(([k]) => k.toLowerCase() === key.toLowerCase());
   if (!entry) throw new ToolError(`unknown machine '${key}'. Known machines: ${Object.keys(cfg.machines || {}).join(', ')}`);
   const [id, m] = entry;
-  return { id, ssh: m.ssh || null, projectsRoot: m.projectsRoot || '~', description: m.description || '' };
+  return { id, ssh: m.ssh || null, projectsRoot: m.projectsRoot || '~', description: m.description || '', defaultAgent: m.defaultAgent || cfg.defaultAgent };
+}
+function agentOf(name, machine) {
+  const key = String(name || machine.defaultAgent || '').trim();
+  const entry = Object.entries(cfg.agents || {}).find(([k]) => k.toLowerCase() === key.toLowerCase());
+  if (!entry) throw new ToolError(`unknown agent '${key}'. Known agents: ${Object.keys(cfg.agents || {}).join(', ')}`);
+  const [id, a] = entry;
+  return { id, command: typeof a === 'string' ? a : a.command, description: a.description || '', timeout: a.timeout };
 }
 const expandHome = (p) => (p === '~' ? HOME : p.startsWith('~/') ? path.join(HOME, p.slice(2)) : p);
 const blockedBy = (cmd) =>
@@ -192,16 +210,43 @@ class ToolError extends Error {}
 const TOOLS = [
   {
     name: 'list_actions',
-    description: "List the machines (Tailscale hosts with their project folders) and the predefined actions G2T can run on them (e.g. ask the Claude Code agent to do a coding task in a project, list projects, git status, call an HTTP API). Call this first to choose a machine, an action and its parameters.",
+    description: "List the machines (Tailscale hosts with their project folders and default coding agent), the coding agents (CLI such as Claude Code, Codex, Gemini CLI) and the predefined actions G2T can run (list projects, git status, call an HTTP API...). Call this first to choose a machine, an agent or an action.",
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, title: 'List actions' },
     run: () => ({
       defaultMachine: cfg.defaultMachine,
-      machines: Object.keys(cfg.machines || {}).map((k) => { const m = machineOf(k); return { name: m.id, description: m.description, projectsRoot: m.projectsRoot }; }),
+      machines: Object.keys(cfg.machines || {}).map((k) => { const m = machineOf(k); return { name: m.id, description: m.description, projectsRoot: m.projectsRoot, defaultAgent: m.defaultAgent }; }),
+      agents: Object.entries(cfg.agents || {}).map(([k, a]) => ({ name: k, description: a.description || '' })),
       actions: loadActions().map((a) => ({
       name: a.name, description: a.description, timeoutSeconds: a.timeout || cfg.defaultTimeoutSec,
       parameters: (a.params || []).map((p) => ({ name: p.name, description: p.description || '', required: p.required !== false && p.default == null, default: p.default ?? null })),
     })) }),
+  },
+  {
+    name: 'run_agent',
+    description: "Ask a coding agent (Claude Code, Codex, Gemini CLI... see list_actions) on one of the user's machines to do a task in a project folder, non-interactively; it can read and edit files. Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Returns a job ID immediately; get the result later with get_job_result.",
+    inputSchema: { type: 'object', required: ['prompt'], properties: {
+      prompt: { type: 'string', description: 'Task instruction for the agent, in natural language.' },
+      project: { type: 'string', description: "Project folder name inside the machine's projects folder, e.g. my-app. Omit to work in the projects folder itself." },
+      agent: { type: 'string', description: "Agent name from list_actions. Omit for the machine's default agent." },
+      machine: { type: 'string', description: 'Machine name from list_actions. Omit for the default machine.' },
+    } },
+    run: ({ prompt, project, agent: agentName, machine: machineName }) => {
+      const machine = machineOf(machineName);
+      const agent = agentOf(agentName, machine);
+      if (!prompt || !String(prompt).trim()) throw new ToolError('prompt is empty');
+      const proj = String(project || '').trim().replace(/^\/+|\/+$/g, '');
+      if (proj.split('/').includes('..')) throw new ToolError('project must be a folder inside the projects folder');
+      const known = new Set(['prompt', 'project', 'root']);
+      const values = { prompt: String(prompt), project: proj, root: machine.projectsRoot };
+      return ticket(startJob({
+        command: render(agent.command, values, known, true),
+        workdir: proj ? `${machine.projectsRoot.replace(/\/+$/, '')}/${proj}` : machine.projectsRoot,
+        timeoutSec: agent.timeout || cfg.agentTimeoutSec || cfg.defaultTimeoutSec,
+        actionName: `agent:${agent.id}`, request: JSON.stringify({ agent: agent.id, project: proj, prompt: String(prompt) }),
+        summary: 'tail -n 40', machine,
+      }));
+    },
   },
   {
     name: 'run_action',
@@ -300,7 +345,7 @@ const TOOLS = [
 ];
 
 // ---------- MCP (Streamable HTTP, JSON 응답) ----------
-const INSTRUCTIONS = "G2T runs tasks on the user's own machines in their Tailscale network (coding agent, shell). Each machine has a projects folder. Workflow: list_actions (machines + actions), then run_action (or run_command if nothing fits). Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
+const INSTRUCTIONS = "G2T runs tasks on the user's own machines in their Tailscale network. Each machine has a projects folder and a default coding agent. Workflow: list_actions (machines, agents, actions). For coding tasks use run_agent (prompt + project); for other predefined tasks run_action; run_command only if nothing fits. Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
 async function rpc(msg, base = '') {
   const { id, method, params } = msg;
   if (id === undefined || id === null) return null;

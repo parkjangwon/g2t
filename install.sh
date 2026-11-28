@@ -5,6 +5,7 @@
 #
 # 환경 변수(선택):
 #   G2T_PROJECTS_ROOT  프로젝트 폴더들이 모인 기본 작업 폴더 (기본: 물어봄, 엔터 시 ~/dev/project)
+#   G2T_AGENT          기본 코딩 에이전트 claude|codex|gemini|opencode|cursor (기본: 설치된 것 중 첫 번째)
 #   G2T_PORT           로컬 포트 (기본 18780, 첫 설치 때만 적용)
 #   G2T_FUNNEL_PORT    Funnel 공개 포트 443|8443|10000 (기본 10000)
 #   G2T_NO_FUNNEL=1    Funnel 설정 건너뛰기
@@ -46,7 +47,13 @@ if [ -z "$TS" ]; then
 else
   ok "Tailscale ($TS)"
 fi
-command -v claude >/dev/null 2>&1 && ok "Claude Code ($(command -v claude))" || warn "claude CLI가 없습니다. claude_code 액션을 쓰려면 Claude Code를 설치하세요."
+# 설치된 코딩 에이전트 CLI 감지 (이름:실행파일)
+AGENT="${G2T_AGENT:-}"; FOUND=""
+for pair in claude:claude codex:codex gemini:gemini opencode:opencode cursor:cursor-agent; do
+  if command -v "${pair#*:}" >/dev/null 2>&1; then FOUND="$FOUND ${pair%%:*}"; [ -n "$AGENT" ] || AGENT="${pair%%:*}"; fi
+done
+if [ -n "$FOUND" ]; then ok "코딩 에이전트:$FOUND (기본: $AGENT)"; else warn "코딩 에이전트 CLI(claude, codex, gemini, opencode, cursor-agent)를 찾지 못했습니다. 셸 명령·액션만 쓸 수 있습니다."; fi
+AGENT="${AGENT:-claude}"
 
 # ---------- 코드 받기 ----------
 mkdir -p "$G2T_HOME"
@@ -75,9 +82,9 @@ if [ ! -f "$CONFIG" ]; then
     read -r ROOT < /dev/tty || true
   fi
   ROOT="${ROOT:-~/dev/project}"
-  G2T_ROOT="$ROOT" G2T_P="${G2T_PORT:-18780}" G2T_SH="${SHELL:-/bin/sh}" "$NODE" -e '
+  G2T_ROOT="$ROOT" G2T_AG="$AGENT" G2T_P="${G2T_PORT:-18780}" G2T_SH="${SHELL:-/bin/sh}" "$NODE" -e '
     const fs = require("fs");
-    const c = { port: Number(process.env.G2T_P), shell: process.env.G2T_SH,
+    const c = { port: Number(process.env.G2T_P), shell: process.env.G2T_SH, defaultAgent: process.env.G2T_AG,
       machines: { local: { description: "The machine running the G2T server", projectsRoot: process.env.G2T_ROOT } } };
     fs.writeFileSync(process.argv[1], JSON.stringify(c, null, 2), { mode: 0o600 });' "$CONFIG"
   ok "설정 생성: $CONFIG (projectsRoot: $ROOT)"
