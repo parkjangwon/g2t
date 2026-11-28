@@ -1,0 +1,83 @@
+{
+  "version": 1,
+  "actions": [
+    {
+      "name": "claude_code",
+      "description": "Ask the Claude Code agent on the user's machine to do a coding task in a project folder, non-interactively (it can read and edit files). Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Projects live under ~/dev/project/<name>.",
+      "params": [
+        {
+          "name": "prompt",
+          "description": "Task instruction for Claude Code in natural language.",
+          "required": true
+        },
+        {
+          "name": "project",
+          "description": "Project folder name under ~/dev/project, e.g. my-app.",
+          "required": true
+        }
+      ],
+      "command": "claude -p {prompt} --permission-mode acceptEdits",
+      "workdir": "~/dev/project/{project}",
+      "timeout": 1800,
+      "summary": "tail -n 40"
+    },
+    {
+      "name": "list_projects",
+      "description": "List project folders under ~/dev/project on the user's Mac with their last git commit.",
+      "params": [],
+      "command": "for d in ~/dev/project/*/; do n=$(basename \"$d\"); c=$(git -C \"$d\" log -1 --format='%cr: %s' 2>/dev/null || echo '-'); echo \"$n | $c\"; done",
+      "timeout": 60
+    },
+    {
+      "name": "git_status",
+      "description": "Show git branch, changed files and recent commits of a project.",
+      "params": [
+        {
+          "name": "project",
+          "description": "Project folder name under ~/dev/project.",
+          "required": true
+        }
+      ],
+      "command": "git status -sb && echo && git log --oneline -5",
+      "workdir": "~/dev/project/{project}",
+      "timeout": 60
+    },
+    {
+      "name": "ssh_remote",
+      "description": "Run a shell command on another machine in the user's Tailscale network over SSH (key login).",
+      "params": [
+        {
+          "name": "host",
+          "description": "Tailscale host name or user@host, e.g. my-server.",
+          "required": true
+        },
+        {
+          "name": "command",
+          "description": "Command to run on the remote machine.",
+          "required": true
+        }
+      ],
+      "command": "ssh -o BatchMode=yes -o ConnectTimeout=15 {host} {command}",
+      "timeout": 300
+    },
+    {
+      "name": "http_request",
+      "description": "Send an HTTP request with curl and print the response body followed by the HTTP status.",
+      "params": [
+        {
+          "name": "url",
+          "description": "Full URL including https://.",
+          "required": true
+        },
+        {
+          "name": "method",
+          "description": "GET, POST, PUT, PATCH or DELETE.",
+          "required": false,
+          "default": "GET"
+        }
+      ],
+      "command": "curl -sS -L -X {method} -w '\\nHTTP %{http_code}\\n' {url}",
+      "timeout": 120
+    }
+  ]
+}

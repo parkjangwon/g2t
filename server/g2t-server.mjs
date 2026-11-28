@@ -1,0 +1,322 @@
+#!/usr/bin/env node
+// G2T server: Gemini 맞춤 커넥터(MCP, Streamable HTTP) → 이 Mac에서 명령·코딩 에이전트 실행.
+// 외부 의존성 없음. 설정·작업 기록은 ~/.g2t/
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const HOME = os.homedir();
+const DIR = process.env.G2T_HOME || path.join(HOME, '.g2t');
+const JOBS = path.join(DIR, 'jobs');
+const CONFIG = path.join(DIR, 'config.json');
+const ACTIONS = path.join(DIR, 'actions.json');
+const HISTORY = path.join(DIR, 'history.jsonl');
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+fs.mkdirSync(JOBS, { recursive: true });
+
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+
+// ---------- 설정 ----------
+const DEFAULT_BLOCKLIST = [
+  String.raw`rm\s+(-\S+\s+)*-\S*[rR]\S*\s+(-\S+\s+)*(/|/\*|~|~/|\$HOME)(\s|;|&|$)`,
+  String.raw`\bmkfs(\.\w+)?\b`,
+  String.raw`\bdd\s+.*\bof=/dev/`,
+  String.raw`\bdiskutil\s+(erase|zero|secureErase|partition)`,
+  String.raw`:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:`,
+  String.raw`\b(shutdown|reboot|halt)\b`,
+  String.raw`chmod\s+-R\s+0?777\s+/(\s|$)`,
+];
+function loadConfig() {
+  let c = {};
+  try { c = JSON.parse(fs.readFileSync(CONFIG, 'utf8')); } catch {}
+  const merged = {
+    port: 18780,
+    token: c.token || randomBytes(24).toString('hex'),
+    defaultTimeoutSec: 900,
+    tailLines: 50,
+    maxOutputChars: 4000,
+    shell: '/bin/zsh',
+    blocklist: DEFAULT_BLOCKLIST,
+    ...c,
+  };
+  if (!c.token || Object.keys(c).length !== Object.keys(merged).length) {
+    fs.writeFileSync(CONFIG, JSON.stringify(merged, null, 2), { mode: 0o600 });
+  }
+  return merged;
+}
+const cfg = loadConfig();
+
+function loadActions() {
+  if (!fs.existsSync(ACTIONS)) fs.copyFileSync(path.join(HERE, 'actions.default.json'), ACTIONS);
+  const data = JSON.parse(fs.readFileSync(ACTIONS, 'utf8'));
+  return data.actions || [];
+}
+
+// ---------- 셸 ----------
+const quote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
+const PLACEHOLDER = /(?<!\$)\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+const render = (tpl, values, known, q) =>
+  tpl.replace(PLACEHOLDER, (m, n) => (known.has(n) ? (q ? quote(values[n] ?? '') : (values[n] ?? '')) : m));
+const expandHome = (p) => (p === '~' ? HOME : p.startsWith('~/') ? path.join(HOME, p.slice(2)) : p);
+const blockedBy = (cmd) =>
+  cfg.blocklist.find((p) => { try { return new RegExp(p, 'i').test(cmd); } catch { return cmd.includes(p); } }) || null;
+
+// ---------- 작업 ----------
+const jobs = new Map(); // id -> job
+const procs = new Map(); // id -> child
+let seq = 0;
+for (const f of fs.readdirSync(JOBS).filter((f) => f.endsWith('.json'))) {
+  try {
+    const j = JSON.parse(fs.readFileSync(path.join(JOBS, f), 'utf8'));
+    if (j.status === 'RUNNING') Object.assign(j, { status: 'FAILED', error: 'server restarted while running', finishedAt: Date.now() });
+    jobs.set(j.id, j); seq = Math.max(seq, Number(j.id) || 0);
+  } catch {}
+}
+const save = (j) => fs.writeFileSync(path.join(JOBS, `${j.id}.json`), JSON.stringify(j, null, 2));
+const logFile = (id) => path.join(JOBS, `${id}.log`);
+const latest = () => [...jobs.values()].sort((a, b) => Number(b.id) - Number(a.id))[0];
+
+function startJob({ command, workdir, timeoutSec, actionName, request, summary }) {
+  const id = String(++seq);
+  const cwd = expandHome(workdir || '~');
+  const job = {
+    id, actionName: actionName || null, request, command, workdir: cwd, timeoutSec,
+    summaryCommand: summary || null, status: 'RUNNING', createdAt: Date.now(), startedAt: Date.now(),
+    finishedAt: null, exitCode: null, error: null, outputLines: 0, summaryOutput: null,
+  };
+  const blocked = blockedBy(command);
+  if (blocked) {
+    Object.assign(job, { status: 'BLOCKED', error: `blocked by rule: ${blocked}`, finishedAt: Date.now() });
+    jobs.set(id, job); save(job); history(job); return job;
+  }
+  if (!fs.existsSync(cwd)) {
+    Object.assign(job, { status: 'FAILED', error: `working directory not found: ${cwd}`, finishedAt: Date.now() });
+    jobs.set(id, job); save(job); history(job); return job;
+  }
+  jobs.set(id, job); save(job);
+  const out = fs.openSync(logFile(id), 'w');
+  const child = spawn(cfg.shell, ['-lc', command], { cwd, stdio: ['ignore', out, out], detached: true, env: { ...process.env, G2T_JOB_ID: id } });
+  procs.set(id, child);
+  const timer = setTimeout(() => { job.timedOut = true; killTree(child); }, timeoutSec * 1000);
+  child.on('error', (e) => { job.error = String(e); });
+  child.on('close', (code, signal) => {
+    clearTimeout(timer); procs.delete(id); fs.closeSync(out);
+    const text = readLog(id);
+    job.outputLines = text ? text.replace(/\n$/, '').split('\n').length : 0;
+    job.exitCode = code ?? (signal ? 128 : -1);
+    job.finishedAt = Date.now();
+    job.status = job.cancelled ? 'CANCELLED' : job.timedOut ? 'TIMED_OUT' : code === 0 ? 'SUCCEEDED' : 'FAILED';
+    save(job); history(job);
+    if (job.summaryCommand && job.status !== 'CANCELLED' && text) runSummary(job, text);
+    log('job', id, job.status, job.exitCode);
+  });
+  log('job', id, 'start', command.slice(0, 200));
+  return job;
+}
+function killTree(child) { try { process.kill(-child.pid, 'SIGTERM'); setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }, 5000); } catch {} }
+function runSummary(job, text) {
+  const c = spawn(cfg.shell, ['-lc', job.summaryCommand], { cwd: job.workdir, stdio: ['pipe', 'pipe', 'pipe'] });
+  let s = '';
+  c.stdout.on('data', (d) => { s += d; }); c.stderr.on('data', (d) => { s += d; });
+  const t = setTimeout(() => c.kill('SIGKILL'), 60_000);
+  c.on('close', () => { clearTimeout(t); job.summaryOutput = s.trim() || null; save(job); });
+  c.stdin.on('error', () => {}); c.stdin.end(text);
+}
+const readLog = (id) => { try { return fs.readFileSync(logFile(id), 'utf8'); } catch { return ''; } };
+const history = (j) => fs.appendFileSync(HISTORY, JSON.stringify({
+  time: Date.now(), jobId: j.id, action: j.actionName, request: j.request, command: j.command,
+  status: j.status, exitCode: j.exitCode, error: j.error }) + '\n');
+
+// ---------- 도구 ----------
+const phase = (s) => ({ RUNNING: 'RUNNING', SUCCEEDED: 'DONE' }[s] || 'FAILED');
+const ticket = (j) => ({
+  jobId: j.id, status: j.status,
+  message: j.status === 'RUNNING'
+    ? `Job ${j.id} started on the user's Mac. Tell the user the job number in one short sentence; they can ask for the result later (get_job_result).`
+    : `Job ${j.id} did not start: ${j.error}`,
+});
+function resultOf(j) {
+  const text = readLog(j.id).replace(/\n$/, '');
+  const lines = text ? text.split('\n') : [];
+  const source = j.summaryOutput || lines.slice(-cfg.tailLines).join('\n');
+  const output = source.slice(-cfg.maxOutputChars);
+  const done = j.status !== 'RUNNING';
+  return {
+    jobId: j.id, phase: phase(j.status), status: j.status, action: j.actionName || '',
+    command: j.command.slice(0, 500), exitCode: j.exitCode ?? -1,
+    durationSeconds: done ? Math.round((j.finishedAt - j.startedAt) / 1000) : Math.round((Date.now() - j.startedAt) / 1000),
+    output, totalOutputLines: lines.length,
+    truncated: Boolean(j.summaryOutput) || lines.length > cfg.tailLines || source.length > cfg.maxOutputChars,
+    error: j.error || '',
+    instructions: j.status === 'RUNNING'
+      ? 'The job is still running. Tell the user briefly and suggest asking again later.'
+      : ['SUCCEEDED', 'FAILED', 'TIMED_OUT'].includes(j.status)
+        ? "Summarize this result for the user in 2-3 short spoken sentences in the user's language: whether it succeeded and the key outcome. Do not read raw output, code or paths verbatim. For details call read_job_log."
+        : `The job did not run (${j.status}). Tell the user in one sentence.`,
+  };
+}
+function findJob(id) {
+  const key = String(id ?? '').trim().replace(/^#/, '');
+  const j = key ? jobs.get(key) : latest();
+  if (!j) throw new ToolError(key ? `job '${key}' not found; call list_jobs` : 'no jobs yet');
+  return j;
+}
+class ToolError extends Error {}
+
+const TOOLS = [
+  {
+    name: 'list_actions',
+    description: "List predefined actions G2T can run on the user's Mac (e.g. ask the Claude Code agent to do a coding task in a project, run a command on another Tailscale machine, call an HTTP API). Call this first to choose an action and learn its parameters.",
+    inputSchema: { type: 'object', properties: {} },
+    annotations: { readOnlyHint: true, title: 'List actions' },
+    run: () => ({ actions: loadActions().map((a) => ({
+      name: a.name, description: a.description, timeoutSeconds: a.timeout || cfg.defaultTimeoutSec,
+      parameters: (a.params || []).map((p) => ({ name: p.name, description: p.description || '', required: p.required !== false && p.default == null, default: p.default ?? null })),
+    })) }),
+  },
+  {
+    name: 'run_action',
+    description: "Run a predefined action in the background on the user's Mac and return a job ID immediately (does not wait). Prefer this over run_command when an action fits. Afterwards tell the user the job number; get the result later with get_job_result.",
+    inputSchema: { type: 'object', required: ['name'], properties: {
+      name: { type: 'string', description: 'Action name from list_actions.' },
+      arguments: { type: 'object', description: 'Parameter values keyed by parameter name. Plain text; G2T shell-escapes them.', additionalProperties: { type: 'string' } },
+    } },
+    run: ({ name, arguments: args = {} }) => {
+      const a = loadActions().find((x) => x.name.toLowerCase() === String(name).toLowerCase());
+      if (!a) throw new ToolError(`action '${name}' not found; call list_actions`);
+      const params = a.params || [];
+      const known = new Set(params.map((p) => p.name));
+      const unknown = Object.keys(args).filter((k) => !known.has(k));
+      if (unknown.length) throw new ToolError(`unknown parameters: ${unknown.join(', ')}`);
+      const values = {};
+      for (const p of params) {
+        const v = args[p.name] != null && String(args[p.name]) !== '' ? String(args[p.name]) : p.default;
+        if (v == null && p.required !== false) throw new ToolError(`missing required parameter '${p.name}'`);
+        values[p.name] = v ?? '';
+      }
+      return ticket(startJob({
+        command: render(a.command, values, known, true),
+        workdir: a.workdir ? render(a.workdir, values, known, false) : null,
+        timeoutSec: a.timeout || cfg.defaultTimeoutSec,
+        actionName: a.name, request: JSON.stringify({ action: a.name, ...values }),
+        summary: a.summary ? render(a.summary, values, known, true) : null,
+      }));
+    },
+  },
+  {
+    name: 'run_command',
+    description: "Run a shell command (zsh) in the background on the user's Mac and return a job ID immediately. Use only when no action fits. Generate one non-interactive command (no prompts, no pagers). Dangerous commands are blocked.",
+    inputSchema: { type: 'object', required: ['command'], properties: {
+      command: { type: 'string', description: 'Shell command line, e.g. "git -C ~/dev/project/my-app status".' },
+      workingDirectory: { type: 'string', description: 'Optional directory, e.g. "~/dev/project/app". Default is home.' },
+      timeoutSeconds: { type: 'integer', description: 'Optional time limit in seconds.' },
+    } },
+    run: ({ command, workingDirectory, timeoutSeconds }) => {
+      if (!command || !String(command).trim()) throw new ToolError('command is empty');
+      const t = Number(timeoutSeconds) > 0 ? Math.min(Number(timeoutSeconds), 86400) : cfg.defaultTimeoutSec;
+      return ticket(startJob({ command: String(command), workdir: workingDirectory, timeoutSec: t, request: String(command) }));
+    },
+  },
+  {
+    name: 'get_job_result',
+    description: 'Get the status and a short result of a job (last lines of output). Omit jobId for the most recent job. Follow the instructions field when answering.',
+    inputSchema: { type: 'object', properties: { jobId: { type: 'string', description: 'Job ID. Empty means the latest job.' } } },
+    annotations: { readOnlyHint: true, title: 'Get job result' },
+    run: ({ jobId }) => resultOf(findJob(jobId)),
+  },
+  {
+    name: 'list_jobs',
+    description: 'List recent jobs, newest first.',
+    inputSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'Max jobs, default 10.' } } },
+    annotations: { readOnlyHint: true, title: 'List jobs' },
+    run: ({ limit }) => ({ jobs: [...jobs.values()].sort((a, b) => Number(b.id) - Number(a.id))
+      .slice(0, Math.min(Number(limit) > 0 ? Number(limit) : 10, 50))
+      .map((j) => ({ jobId: j.id, phase: phase(j.status), status: j.status, title: j.actionName || j.command.split('\n')[0].slice(0, 80),
+        createdAt: new Date(j.createdAt).toISOString(), exitCode: j.exitCode ?? -1 })) }),
+  },
+  {
+    name: 'read_job_log',
+    description: "Read a range of lines from a job's full output log. Use only when the user asks for details.",
+    inputSchema: { type: 'object', required: ['jobId'], properties: {
+      jobId: { type: 'string' },
+      offset: { type: 'integer', description: 'Zero-based first line, default 0.' },
+      lines: { type: 'integer', description: 'Number of lines, default 100, max 200.' },
+    } },
+    annotations: { readOnlyHint: true, title: 'Read job log' },
+    run: ({ jobId, offset = 0, lines = 100 }) => {
+      const j = findJob(jobId);
+      const all = readLog(j.id).split('\n');
+      const start = Math.max(0, Math.min(Number(offset) || 0, all.length));
+      const n = Math.max(1, Math.min(Number(lines) || 100, 200));
+      const content = all.slice(start, start + n).join('\n').slice(0, 8000);
+      return { jobId: j.id, offset: start, lineCount: Math.min(n, all.length - start), totalLines: all.length, hasMore: start + n < all.length, content };
+    },
+  },
+  {
+    name: 'cancel_job',
+    description: 'Stop a running job.',
+    inputSchema: { type: 'object', required: ['jobId'], properties: { jobId: { type: 'string' } } },
+    run: ({ jobId }) => {
+      const j = findJob(jobId); const c = procs.get(j.id);
+      if (!c) return { jobId: j.id, status: j.status, message: 'Job is not running.' };
+      j.cancelled = true; killTree(c);
+      return { jobId: j.id, status: 'CANCELLING', message: `Job ${j.id} is being stopped.` };
+    },
+  },
+];
+
+// ---------- MCP (Streamable HTTP, JSON 응답) ----------
+const INSTRUCTIONS = "G2T runs tasks on the user's own Mac (coding agent, shell, SSH to Tailscale machines). Workflow: list_actions, then run_action (or run_command if nothing fits). Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
+async function rpc(msg) {
+  const { id, method, params } = msg;
+  if (id === undefined || id === null) return null;
+  const ok = (result) => ({ jsonrpc: '2.0', id, result });
+  switch (method) {
+    case 'initialize':
+      return ok({ protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } },
+        serverInfo: { name: 'G2T', version: '1.0.0' }, instructions: INSTRUCTIONS });
+    case 'ping': return ok({});
+    case 'tools/list': return ok({ tools: TOOLS.map(({ run, ...t }) => t) });
+    case 'tools/call': {
+      const tool = TOOLS.find((t) => t.name === params?.name);
+      if (!tool) return { jsonrpc: '2.0', id, error: { code: -32602, message: `unknown tool ${params?.name}` } };
+      try {
+        const data = await tool.run(params.arguments || {});
+        log('tool', tool.name, JSON.stringify(params.arguments || {}).slice(0, 300));
+        return ok({ content: [{ type: 'text', text: JSON.stringify(data) }] });
+      } catch (e) {
+        log('tool-error', tool.name, e.message);
+        return ok({ content: [{ type: 'text', text: e instanceof ToolError ? e.message : `internal error: ${e.message}` }], isError: true });
+      }
+    }
+    default: return { jsonrpc: '2.0', id, error: { code: -32601, message: 'Method not found' } };
+  }
+}
+
+const tokenBuf = Buffer.from(cfg.token);
+const authorized = (url) => {
+  const m = url.match(/^\/mcp\/([A-Za-z0-9]+)\/?(\?.*)?$/);
+  if (!m) return false;
+  const b = Buffer.from(m[1]);
+  return b.length === tokenBuf.length && timingSafeEqual(b, tokenBuf);
+};
+
+http.createServer((req, res) => {
+  if (req.url === '/healthz') { res.writeHead(200); return res.end('ok'); }
+  if (!authorized(req.url)) { res.writeHead(404); return res.end(); }
+  if (req.method !== 'POST') { res.writeHead(405, { Allow: 'POST' }); return res.end(); }
+  let body = '';
+  req.on('data', (c) => { body += c; if (body.length > 1e6) req.destroy(); });
+  req.on('end', async () => {
+    let msg;
+    try { msg = JSON.parse(body); } catch { res.writeHead(400); return res.end(); }
+    const out = Array.isArray(msg) ? (await Promise.all(msg.map(rpc))).filter(Boolean) : await rpc(msg);
+    if (!out || (Array.isArray(out) && !out.length)) { res.writeHead(202); return res.end(); }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(out));
+  });
+}).listen(cfg.port, '127.0.0.1', () => log(`G2T server on 127.0.0.1:${cfg.port}, ${jobs.size} jobs loaded`));

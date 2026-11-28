@@ -1,0 +1,77 @@
+<p align="center"><img src="docs/logo.jpg" width="200" alt="G2T logo"></p>
+
+# G2T (Gemini to Tailscale)
+
+폰의 Gemini 앱에 말로 요청하면, Tailscale 망 안의 내 머신에서 코딩 에이전트(Claude Code)와 셸 명령이 실행되는 개인용 브리지입니다. 일반 음성 입력과 Gemini Live 모두에서 동작합니다.
+
+> 비공식 개인 프로젝트입니다. Gemini는 Google, Tailscale은 Tailscale Inc., Claude는 Anthropic의 상표이며, 이 프로젝트는 이들과 관련이 없습니다.
+
+```
+Gemini 앱 / Gemini Live
+   └▶ Google ─▶ https://<머신>.<tailnet>.ts.net:10000/mcp/<토큰>   (Tailscale Funnel)
+                  └▶ 내 Mac: server/g2t-server.mjs  (MCP, Streamable HTTP)
+                       ├▶ claude -p   (코딩 에이전트)
+                       ├▶ zsh 명령
+                       └▶ ssh ─▶ 다른 Tailscale 머신
+```
+
+## 작동 방식
+- Gemini의 **맞춤 커넥터(custom MCP app)** 로 등록합니다. Connected Apps 프리뷰 신청은 필요 없습니다.
+- 실행 요청은 **작업 번호를 바로 돌려줍니다**. 나중에 "결과 알려줘"라고 하면 마지막 출력의 몇 줄을 돌려주고, Gemini가 2~3문장으로 요약해 말해 줍니다.
+- 실행 승인은 Gemini의 도구 허용 질문으로 합니다. 위험 명령(`rm -rf /`, `mkfs`, `diskutil erase` 등)은 서버의 차단 목록이 거부합니다.
+- 외부 의존성 없는 Node 단일 파일입니다. 설정과 작업 기록은 `~/.g2t/`에 저장됩니다.
+
+### 도구
+| 도구 | 역할 |
+|---|---|
+| `list_actions` | 등록된 액션(단축어) 목록과 파라미터 |
+| `run_action` | 액션 실행, 작업 번호 즉시 반환 |
+| `run_command` | 셸 명령 실행, 작업 번호 즉시 반환 |
+| `get_job_result` | 상태·종료 코드·마지막 출력(생략 시 최근 작업) |
+| `list_jobs` | 최근 작업 목록 |
+| `read_job_log` | 전체 로그 일부 |
+| `cancel_job` | 실행 중인 작업 중단 |
+
+## 설치 (macOS)
+요구 사항: Node 18+, Tailscale(관리자 권한으로 Funnel 사용 가능), 선택: [Claude Code](https://docs.claude.com/claude-code)
+
+1. 서버를 한 번 실행합니다. `~/.g2t/config.json`(비밀 토큰 포함)과 `~/.g2t/actions.json`이 만들어집니다.
+   ```bash
+   node server/g2t-server.mjs
+   ```
+2. 상시 실행을 등록합니다. [server/org.example.g2t.plist](server/org.example.g2t.plist)에서 경로를 내 환경에 맞게 고친 뒤 실행합니다.
+   ```bash
+   cp server/org.example.g2t.plist ~/Library/LaunchAgents/
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/org.example.g2t.plist
+   ```
+3. Funnel로 공개 HTTPS 주소를 엽니다. 처음이면 출력되는 링크에서 tailnet의 Funnel을 허용해야 합니다.
+   ```bash
+   tailscale funnel --bg --https=10000 http://127.0.0.1:18780
+   ```
+4. Gemini 웹(gemini.google.com)에서 설정 → 커넥터 → 맞춤 **+** 를 누르고 아래 주소를 입력한 뒤 연결합니다.
+   `https://<머신>.<tailnet>.ts.net:10000/mcp/<config.json의 token>`
+5. 폰 Gemini 앱에서 이렇게 말합니다. "지투티로 프로젝트 목록 알려줘"
+
+## 액션
+`~/.g2t/actions.json`을 고치면 바로 반영됩니다. Gemini가 매번 `list_actions`로 읽기 때문에 커넥터를 다시 등록할 필요가 없습니다. 형식은 [server/actions.default.json](server/actions.default.json)을 참고하세요.
+- `{param}` 자리에는 셸 이스케이프된 값이 들어갑니다. `${VAR}` 같은 셸 변수는 그대로 둡니다.
+- `workdir`은 `~`를 확장합니다.
+- `summary`는 메인 출력을 표준입력으로 받는 요약 명령입니다(예: `tail -n 40`).
+
+## 보안 주의
+- 공개 인터넷에 열린 주소로 **내 머신에서 명령이 실행되는 구조**입니다. URL의 토큰이 곧 비밀번호이므로 공유하지 마세요. 토큰을 바꾸려면 `config.json`의 `token`을 지우고 서버를 재시작한 뒤 커넥터를 다시 등록합니다.
+- 기본 `claude_code` 액션은 `--permission-mode acceptEdits`(파일 수정만 허용)입니다. `--dangerously-skip-permissions`로 바꾸면 Claude Code가 확인 없이 모든 명령을 실행합니다. 위험을 이해한 경우에만 쓰세요.
+- 차단 목록은 보조 장치일 뿐 완전하지 않습니다.
+
+## 운영
+```bash
+launchctl kickstart -k gui/$(id -u)/org.example.g2t   # 서버 재시작
+tail -f ~/.g2t/server.log                             # 호출 로그
+tailscale funnel status                               # 공개 주소 확인
+```
+
+## 이전 구상
+처음엔 안드로이드 앱(Gemini to Termux, AppFunctions)으로 만들었지만, Connected Apps 프리뷰 승인 없이는 Gemini와 연결되지 않아 폐기했습니다. 당시 설계는 [docs/HANDOVER.md](docs/HANDOVER.md)에 남겨 두었습니다.
+
+## License
+[MIT](LICENSE)
