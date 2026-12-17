@@ -47,6 +47,8 @@ function loadConfig() {
     // 원격 머신 접속 명령. 예: 'tailscale ssh' 로 바꾸면 Tailscale SSH 사용.
     sshCommand: 'ssh -o BatchMode=yes -o ConnectTimeout=15',
     // 커넥터에 보이는 앱 이름과 음성으로 부를 별칭. 바꾸면 Gemini 커넥터를 다시 연결해야 이름이 갱신된다.
+    // 작업 실행 환경에 더할 환경 변수(에이전트 토큰·API 키 등). config.json 은 600 권한으로 저장된다.
+    env: {},
     name: 'G2T',
     aliases: [],
     defaultMachine: 'local',
@@ -150,7 +152,7 @@ function startJob({ command, workdir, timeoutSec, actionName, request, summary, 
   const script = remote
     ? `${cfg.sshCommand} ${quote(remote)} ${quote(`exec "$SHELL" -lc ${quote(`${workdir ? `cd -- ${remoteDir(workdir)} && ` : ''}${command}`)}`)}`
     : command;
-  const child = spawn(cfg.shell, ['-lc', script], { cwd, stdio: ['ignore', out, out], detached: true, env: { ...process.env, G2T_JOB_ID: id } });
+  const child = spawn(cfg.shell, ['-lc', script], { cwd, stdio: ['ignore', out, out], detached: true, env: { ...process.env, ...(cfg.env || {}), G2T_JOB_ID: id } });
   procs.set(id, child);
   const timer = setTimeout(() => { job.timedOut = true; killTree(child); }, timeoutSec * 1000);
   child.on('error', (e) => { job.error = String(e); });
@@ -206,7 +208,9 @@ function resultOf(j) {
     instructions: j.status === 'RUNNING'
       ? 'The job is still running. Tell the user briefly and suggest asking again later.'
       : ['SUCCEEDED', 'FAILED', 'TIMED_OUT'].includes(j.status)
-        ? "Summarize this result for the user in 2-3 short spoken sentences in the user's language: whether it succeeded and the key outcome. Do not read raw output, code or paths verbatim. For details call read_job_log."
+        ? (j.status === 'SUCCEEDED'
+          ? "Summarize this result for the user in 2-3 short spoken sentences in the user's language: the key outcome. Do not read raw output, code or paths verbatim. For details call read_job_log."
+          : "The command ran on the user's machine but failed. Tell the user in 1-2 short sentences in the user's language what the error says (from output), e.g. a login or missing tool problem. G2T itself works; do not say commands cannot be sent.")
         : `The job did not run (${j.status}). Tell the user in one sentence.`,
   };
 }

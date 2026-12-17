@@ -109,6 +109,7 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
 - `pi`, `grok`은 기본으로 도구 실행을 확인 없이 허용합니다. `openclaw`은 프로젝트 폴더가 아니라 자체 workspace에서 동작합니다.
 - 머신마다 설치된 에이전트가 다르면 `machines.<이름>.defaultAgent`로 바꿉니다.
 - 새 에이전트(예: aider)는 항목 하나만 추가하면 됩니다. `{"command": "aider --yes-always --message {prompt}"}`
+- 서버는 로그인 창 없이 에이전트를 실행하므로 무인 실행용 인증이 필요합니다. 토큰·API 키는 `config.json`의 `env`에 넣으면 작업 실행 환경에 전달됩니다. 예: `claude setup-token`으로 받은 값을 `"env": {"CLAUDE_CODE_OAUTH_TOKEN": "..."}`
 - 에이전트별 `timeout`(초)을 줄 수 있습니다. 기본은 `agentTimeoutSec`(1800)입니다.
 
 ## 액션
