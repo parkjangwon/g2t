@@ -46,6 +46,9 @@ function loadConfig() {
     // projectsRoot: 프로젝트 폴더들이 모여 있는 기본 작업 폴더. 액션에서 {root} 로 쓴다.
     // 원격 머신 접속 명령. 예: 'tailscale ssh' 로 바꾸면 Tailscale SSH 사용.
     sshCommand: 'ssh -o BatchMode=yes -o ConnectTimeout=15',
+    // 커넥터에 보이는 앱 이름과 음성으로 부를 별칭. 바꾸면 Gemini 커넥터를 다시 연결해야 이름이 갱신된다.
+    name: 'G2T',
+    aliases: [],
     defaultMachine: 'local',
     // 코딩 에이전트 CLI. {prompt} 는 셸 이스케이프된 요청. 비대화형(headless) 명령이어야 한다.
     // 머신별로 defaultAgent 를 바꿀 수 있다(machines.<name>.defaultAgent).
@@ -73,6 +76,8 @@ function loadConfig() {
   return merged;
 }
 const cfg = loadConfig();
+const ALIASES = [...new Set([cfg.name || 'G2T', 'G2T', ...(cfg.aliases || [])])];
+const CALLED = `(this app: ${ALIASES.join(' / ')})`;
 
 function loadActions() {
   if (!fs.existsSync(ACTIONS)) fs.copyFileSync(path.join(HERE, 'actions.default.json'), ACTIONS);
@@ -216,7 +221,7 @@ class ToolError extends Error {}
 const TOOLS = [
   {
     name: 'list_actions',
-    description: "List the machines (Tailscale hosts with their project folders and default coding agent), the coding agents (CLI such as Claude Code, Codex, Gemini CLI) and the predefined actions G2T can run (list projects, git status, call an HTTP API...). Call this first to choose a machine, an agent or an action.",
+    description: `${CALLED} ` + "List the machines (Tailscale hosts with their project folders and default coding agent), the coding agents (CLI such as Claude Code, Codex, Gemini CLI) and the predefined actions G2T can run (list projects, git status, call an HTTP API...). Call this first to choose a machine, an agent or an action.",
     inputSchema: { type: 'object', properties: {} },
     annotations: { readOnlyHint: true, title: 'List actions' },
     run: () => ({
@@ -230,7 +235,7 @@ const TOOLS = [
   },
   {
     name: 'run_agent',
-    description: "Ask a coding agent (Claude Code, Codex, Gemini CLI... see list_actions) on one of the user's machines to do a task in a project folder, non-interactively; it can read and edit files. Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Returns a job ID immediately; get the result later with get_job_result.",
+    description: `${CALLED} ` + "Ask a coding agent (Claude Code, Codex, Gemini CLI... see list_actions) on one of the user's machines to do a task in a project folder, non-interactively; it can read and edit files. Use for requests like 'fix the failing test in my-app' or 'add a settings screen'. Returns a job ID immediately; get the result later with get_job_result.",
     inputSchema: { type: 'object', required: ['prompt'], properties: {
       prompt: { type: 'string', description: 'Task instruction for the agent, in natural language.' },
       project: { type: 'string', description: "Project folder name inside the machine's projects folder, e.g. my-app. Omit to work in the projects folder itself." },
@@ -351,7 +356,7 @@ const TOOLS = [
 ];
 
 // ---------- MCP (Streamable HTTP, JSON 응답) ----------
-const INSTRUCTIONS = "G2T runs tasks on the user's own machines in their Tailscale network. Each machine has a projects folder and a default coding agent. Workflow: list_actions (machines, agents, actions). For coding tasks use run_agent (prompt + project); for other predefined tasks run_action; run_command only if nothing fits. Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
+const INSTRUCTIONS = `This app is called ${ALIASES.map((a) => `"${a}"`).join(', ')} (all mean this app; speech recognition may also spell G2T as GTT or 지투티). ` + "G2T runs tasks on the user's own machines in their Tailscale network. Each machine has a projects folder and a default coding agent. Workflow: list_actions (machines, agents, actions). For coding tasks use run_agent (prompt + project); for other predefined tasks run_action; run_command only if nothing fits. Run tools return a job ID immediately; tell the user the job number. Later use get_job_result (empty jobId = latest) and summarize in 2-3 spoken sentences. Never claim a job finished without calling get_job_result.";
 async function rpc(msg, base = '') {
   const { id, method, params } = msg;
   if (id === undefined || id === null) return null;
@@ -359,7 +364,7 @@ async function rpc(msg, base = '') {
   switch (method) {
     case 'initialize':
       return ok({ protocolVersion: params?.protocolVersion || '2025-06-18', capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: 'G2T', title: 'G2T', version: '1.0.0', websiteUrl: 'https://github.com/parkjangwon/g2t',
+        serverInfo: { name: cfg.name || 'G2T', title: cfg.name || 'G2T', version: '1.0.0', websiteUrl: 'https://github.com/parkjangwon/g2t',
           ...(base ? { icons: [{ src: `${base}/icon.jpg`, mimeType: 'image/jpeg', sizes: ['512x512'] }] } : {}) }, instructions: INSTRUCTIONS });
     case 'ping': return ok({});
     case 'tools/list': return ok({ tools: TOOLS.map(({ run, ...t }) => t) });

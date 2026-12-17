@@ -46,7 +46,10 @@ curl -fsSL https://raw.githubusercontent.com/parkjangwon/g2t/main/install.sh | b
 4. Tailscale Funnel로 공개 HTTPS 주소를 엽니다(`:10000`).
 5. Gemini 커넥터 주소를 출력합니다.
 
-그다음 Gemini 웹(gemini.google.com)에서 설정 → 커넥터 → 맞춤 **+** 를 누르고, 출력된 주소를 넣어 연결합니다. 폰 Gemini 앱에서 이렇게 말해 보세요. "지투티로 프로젝트 목록 알려줘"
+그다음 Gemini 웹(gemini.google.com)에서 설정 → 커넥터 → 맞춤 **+** 를 누르고, 출력된 주소를 넣어 연결합니다. 이어서 나오는 **앱 이름** 칸에는 음성으로 부르기 쉬운 이름을 적습니다(예: 제티). 폰 Gemini 앱에서 이렇게 말해 보세요. "제티로 프로젝트 목록 알려줘"
+
+- 앱 이름은 등록할 때만 정할 수 있습니다. 바꾸려면 커넥터를 삭제하고 다시 추가합니다.
+- `config.json`의 `name`과 `aliases`에 같은 이름과 별칭을 적어 두면, 음성 인식이 이름을 조금 다르게 받아 적어도 Gemini가 이 앱으로 알아듣기 쉬워집니다. 예: `"name": "제티", "aliases": ["재티", "제트"]`
 
 - 같은 명령을 다시 실행하면 코드만 업데이트됩니다. 설정과 토큰은 그대로입니다.
 - Funnel을 처음 쓰면 출력되는 링크에서 tailnet의 Funnel을 허용한 뒤 다시 실행합니다.
